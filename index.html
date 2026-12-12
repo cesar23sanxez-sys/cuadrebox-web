@@ -1,0 +1,602 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CuadreBox - Web</title>
+  <style>
+    :root {
+      --azul: #0f4c81;
+      --verde: #10b981;
+      --fondo: #f3f6fa;
+      --tarjeta: #ffffff;
+      --texto: #0f172a;
+      --muted: #64748b;
+      --borde: #e2e8f0;
+      --rojo: #dc2626;
+    }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; background: var(--fondo); color: var(--texto); padding: 14px 14px 36px; }
+    .app { max-width: 520px; margin: 0 auto; }
+    .card { background: var(--tarjeta); border-radius: 14px; padding: 16px; margin-bottom: 12px; box-shadow: 0 2px 8px rgba(0,0,0,.05); }
+    .hero { background: var(--azul); color: #fff; }
+    h1 { margin: 0; font-size: 24px; color: var(--azul); }
+    .hero h1, .hero h2, .hero p { color: #fff; }
+    .muted { color: var(--muted); font-size: 13px; margin: 4px 0 0; }
+    .hero .muted { color: #e0f2fe; }
+    label { display: block; font-size: 13px; font-weight: 600; margin: 10px 0 4px; }
+    input { width: 100%; padding: 11px 12px; border: 1px solid var(--borde); border-radius: 10px; font-size: 15px; }
+    button { border: 0; border-radius: 10px; padding: 11px 14px; font-weight: 700; font-size: 14px; cursor: pointer; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn-primario { background: var(--azul); color: #fff; width: 100%; margin-top: 14px; }
+    .btn-verde { background: var(--verde); color: #fff; }
+    .btn-suave { background: #e2e8f0; color: var(--texto); }
+    .btn-mini { width: 34px; height: 34px; padding: 0; font-size: 18px; }
+    .row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    .tabs { display: flex; gap: 8px; margin: 12px 0; }
+    .tabs button { flex: 1; }
+    .item { display: flex; justify-content: space-between; align-items: center; padding: 10px 12px; border: 1px solid var(--borde); border-radius: 10px; margin-bottom: 8px; background: #fff; }
+    .qty { min-width: 26px; text-align: center; font-weight: 800; }
+    .error { color: var(--rojo); font-size: 13px; font-weight: 600; margin-top: 8px; }
+    .ok { color: #059669; font-size: 13px; font-weight: 600; margin-top: 8px; }
+    .req { font-size: 12px; color: var(--muted); margin: 2px 0; }
+    .req.ok-req { color: #059669; font-weight: 600; }
+  </style>
+</head>
+<body>
+<div class="app" id="app"></div>
+
+<script>
+const STORAGE_KEY = "cuadrebox_web_v1";
+
+const estadoDefault = {
+  admin: null, // { nombre, apellido, passHash }
+  productos: [], // { id, nombre, precio, activo }
+  ventas: [], // { id, nombreProducto, precioUnitario, cantidad, total, fechaIso, hora }
+  gastos: [] // { id, descripcion, monto, fechaIso, hora }
+};
+
+let db = cargarDB();
+let vista = db.admin ? "vendedor" : "registro";
+let tabVendedor = "venta";
+let tabAdmin = "productos";
+let carrito = {};
+let mesConsulta = hoyIso().slice(0, 7);
+let avisoUI = "";
+
+function cargarDB() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    return raw ? { ...estadoDefault, ...JSON.parse(raw) } : structuredClone(estadoDefault);
+  } catch {
+    return structuredClone(estadoDefault);
+  }
+}
+
+function guardarDB() {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
+}
+
+function hoyIso() {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function horaActual() {
+  const d = new Date();
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+function dinero(n) {
+  return "$" + Number(n || 0).toLocaleString("es-CL");
+}
+
+function capitalizar(str) {
+  return str.split(" ").map(p => p ? p.charAt(0).toUpperCase() + p.slice(1).toLowerCase() : "").join(" ");
+}
+
+function validarPass(pass) {
+  return {
+    largo: pass.length >= 6,
+    mayus: /[A-Z]/.test(pass),
+    minus: /[a-z]/.test(pass),
+    num: /[0-9]/.test(pass),
+    simb: /[^A-Za-z0-9\s]/.test(pass)
+  };
+}
+
+async function sha256Hex(texto) {
+  const data = new TextEncoder().encode(texto);
+  const digest = await crypto.subtle.digest("SHA-256", data);
+  return Array.from(new Uint8Array(digest))
+    .map(b => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+function render() {
+  const root = document.getElementById("app");
+  if (vista === "registro") root.innerHTML = vistaRegistro();
+  else if (vista === "bienvenida") root.innerHTML = vistaBienvenida();
+  else if (vista === "vendedor") root.innerHTML = vistaVendedor();
+  else if (vista === "login_admin") root.innerHTML = vistaLoginAdmin();
+  else if (vista === "admin") root.innerHTML = vistaAdmin();
+  bindEvents();
+}
+
+function vistaRegistro() {
+  return `
+    <div class="card">
+      <h1>CuadreBox</h1>
+      <p class="muted">Crear cuenta Administrador</p>
+      <label>Nombre</label>
+      <input id="regNombre" type="text" placeholder="Ej. Camila" />
+      <label>Apellido</label>
+      <input id="regApellido" type="text" placeholder="Ej. Soto" />
+      <div class="row" style="margin-top:10px;">
+        <span class="muted" style="font-weight:600;">Contraseña segura</span>
+        <button type="button" id="btnToggleVer" class="btn-suave" style="padding:6px 10px;font-size:12px;">Mostrar</button>
+      </div>
+      <label>Contraseña</label>
+      <input id="regPass" type="password" />
+      <label>Repetir contraseña</label>
+      <input id="regPass2" type="password" />
+      <div id="reqs" style="margin-top:8px;">
+        <div id="r-largo" class="req">• Mínimo 6 caracteres</div>
+        <div id="r-mayus" class="req">• Mayúscula y minúscula</div>
+        <div id="r-num" class="req">• Número y símbolo (@, #, $, !...)</div>
+        <div id="r-iguales" class="req">• Ambas contraseñas coinciden</div>
+      </div>
+      <div id="regError" class="error"></div>
+      <button id="btnCrearAdmin" class="btn-primario">Crear Administrador</button>
+    </div>
+  `;
+}
+
+function vistaBienvenida() {
+  const full = `${db.admin.nombre} ${db.admin.apellido}`.trim();
+  return `
+    <div class="card hero" style="text-align:center;padding:26px 20px;">
+      <p class="muted">CUENTA ACTIVADA</p>
+      <h2>Bienvenido ${full} a</h2>
+      <h1 style="font-size:34px;margin:6px 0;">CuadreBox</h1>
+      <p style="font-weight:700;color:#6ee7b7;margin:0 0 14px;">tu app de ventas</p>
+      <p class="muted">Ya puedes agregar productos y comenzar a registrar ventas.</p>
+      <button id="btnIrAdminInit" class="btn-primario btn-verde">Configurar Productos →</button>
+    </div>
+  `;
+}
+
+function vistaVendedor() {
+  const hoy = hoyIso();
+  const ventasHoy = db.ventas.filter(v => v.fechaIso === hoy);
+  const activos = db.productos.filter(p => p.activo);
+
+  let cuerpo = "";
+  if (tabVendedor === "venta") {
+    let totalPedido = 0;
+    let totalUnid = 0;
+    const filas = activos.map(p => {
+      const c = carrito[p.id] || 0;
+      totalPedido += p.precio * c;
+      totalUnid += c;
+      return `
+        <div class="item">
+          <div>
+            <div style="font-weight:700;">${p.nombre}</div>
+            <div class="muted">${dinero(p.precio)}</div>
+          </div>
+          <div class="row">
+            <button type="button" class="btn-suave btn-mini" data-menos="${p.id}">-</button>
+            <span class="qty">${c}</span>
+            <button type="button" class="btn-primario btn-mini" style="margin:0;" data-mas="${p.id}">+</button>
+          </div>
+        </div>
+      `;
+    }).join("");
+
+    cuerpo = `
+      <div class="card">
+        <div class="row">
+          <strong>Elige productos y cantidades</strong>
+          ${totalUnid > 0 ? `<button type="button" id="btnLimpiarCarrito" class="btn-suave" style="padding:5px 10px;font-size:12px;">Limpiar</button>` : ""}
+        </div>
+        <div style="margin-top:10px;">
+          ${filas || `<p class="muted">Aún no hay productos. Entra a Admin para crearlos.</p>`}
+        </div>
+        <hr style="border:0;border-top:1px solid var(--borde);margin:12px 0;" />
+        <div class="row">
+          <strong>Total a cobrar (${totalUnid} unid.):</strong>
+          <strong style="font-size:20px;color:#059669;">${dinero(totalPedido)}</strong>
+        </div>
+        <button id="btnHacerVenta" class="btn-primario btn-verde" ${totalUnid === 0 ? "disabled" : ""}>Hacer Venta</button>
+        ${avisoUI ? `<div class="ok">${avisoUI}</div>` : ""}
+      </div>
+    `;
+  } else {
+    const totalHoy = ventasHoy.reduce((acc, v) => acc + v.total, 0);
+    const agrupado = {};
+    ventasHoy.forEach(v => {
+      if (!agrupado[v.nombreProducto]) agrupado[v.nombreProducto] = { unid: 0, monto: 0 };
+      agrupado[v.nombreProducto].unid += v.cantidad;
+      agrupado[v.nombreProducto].monto += v.total;
+    });
+    const detalle = Object.entries(agrupado).map(([prod, d]) => `
+      <div class="item">
+        <div>
+          <div style="font-weight:700;">${prod}</div>
+          <div class="muted">${d.unid} unidades vendidas</div>
+        </div>
+        <strong style="color:#059669;">${dinero(d.monto)}</strong>
+      </div>
+    `).join("");
+
+    cuerpo = `
+      <div class="card hero" style="text-align:center;">
+        <p class="muted">TOTAL VENDIDO HOY (${hoy})</p>
+        <div style="font-size:32px;font-weight:800;margin:6px 0;">${dinero(totalHoy)}</div>
+        <p class="muted">${ventasHoy.length} ventas registradas hoy</p>
+      </div>
+      <div class="card">
+        <strong>Detalle por producto hoy</strong>
+        <div style="margin-top:10px;">${detalle || `<p class="muted">Sin ventas hoy.</p>`}</div>
+      </div>
+    `;
+  }
+
+  return `
+    <div class="card">
+      <div class="row">
+        <div>
+          <h1>CuadreBox</h1>
+          <p class="muted">Venta · Hoy ${hoy}</p>
+        </div>
+        <button id="btnIrLoginAdmin" class="btn-suave">Admin</button>
+      </div>
+      <div class="tabs">
+        <button id="tabVenta" class="${tabVendedor === "venta" ? "btn-primario" : "btn-suave"}" style="margin:0;">Registrar Venta</button>
+        <button id="tabCierre" class="${tabVendedor === "cierre" ? "btn-primario" : "btn-suave"}" style="margin:0;">Cierre del Día</button>
+      </div>
+    </div>
+    ${cuerpo}
+  `;
+}
+
+function vistaLoginAdmin() {
+  return `
+    <div class="card">
+      <h2>Acceso Administrador</h2>
+      <p class="muted">Ingresa tu contraseña para ver productos, gastos y resúmenes.</p>
+      <label>Contraseña</label>
+      <input id="loginPass" type="password" />
+      <div id="loginError" class="error"></div>
+      <button id="btnEntrarAdmin" class="btn-primario">Entrar</button>
+      <button id="btnCancelarLogin" class="btn-primario btn-suave" style="margin-top:8px;">Volver a Venta</button>
+    </div>
+  `;
+}
+
+function vistaAdmin() {
+  const hoy = hoyIso();
+  const ventasHoy = db.ventas.filter(v => v.fechaIso === hoy).reduce((a, b) => a + b.total, 0);
+  const gastosHoyLista = db.gastos.filter(g => g.fechaIso === hoy);
+  const gastosHoy = gastosHoyLista.reduce((a, b) => a + b.monto, 0);
+
+  let contenido = "";
+  if (tabAdmin === "productos") {
+    const listaProd = db.productos.map(p => `
+      <div class="item">
+        <div>
+          <div style="font-weight:700;">${p.nombre} ${p.activo ? "" : "(Oculto)"}</div>
+          <div class="muted">${dinero(p.precio)}</div>
+        </div>
+        <button type="button" class="btn-suave" style="padding:6px 10px;font-size:12px;" data-toggle-prod="${p.id}">
+          ${p.activo ? "Ocultar" : "Activar"}
+        </button>
+      </div>
+    `).join("");
+
+    contenido = `
+      <div class="card">
+        <strong>Agregar producto</strong>
+        <label>Nombre</label>
+        <input id="prodNombre" type="text" placeholder="Ej. Completo" />
+        <label>Precio ($)</label>
+        <input id="prodPrecio" type="number" min="1" placeholder="2000" />
+        <div id="prodError" class="error"></div>
+        <button id="btnGuardarProd" class="btn-primario">Guardar Producto</button>
+      </div>
+      <div class="card">
+        <strong>Catálogo (${db.productos.length})</strong>
+        <div style="margin-top:10px;">${listaProd || `<p class="muted">Sin productos aún.</p>`}</div>
+      </div>
+    `;
+  } else if (tabAdmin === "gastos") {
+    const listaG = gastosHoyLista.map(g => `
+      <div class="item">
+        <div>
+          <div style="font-weight:700;">${g.descripcion}</div>
+          <div class="muted">${g.hora}</div>
+        </div>
+        <strong style="color:var(--rojo);">-${dinero(g.monto)}</strong>
+      </div>
+    `).join("");
+
+    contenido = `
+      <div class="card hero">
+        <p class="muted">CUADRE DE HOY (${hoy})</p>
+        <div class="row" style="margin-top:8px;"><span>Ventas hoy:</span><strong>${dinero(ventasHoy)}</strong></div>
+        <div class="row" style="margin-top:4px;"><span>Gastos hoy:</span><strong>${dinero(gastosHoy)}</strong></div>
+        <hr style="border:0;border-top:1px solid rgba(255,255,255,.25);margin:10px 0;" />
+        <div class="row"><strong>Balance neto:</strong><strong style="font-size:18px;">${dinero(ventasHoy - gastosHoy)}</strong></div>
+      </div>
+      <div class="card">
+        <strong>Registrar gasto / compra hoy</strong>
+        <label>Detalle</label>
+        <input id="gastoDesc" type="text" placeholder="Ej. Compra de pan" />
+        <label>Monto ($)</label>
+        <input id="gastoMonto" type="number" min="1" placeholder="5000" />
+        <div id="gastoError" class="error"></div>
+        <button id="btnGuardarGasto" class="btn-primario">Guardar Gasto</button>
+      </div>
+      <div class="card">
+        <strong>Gastos de hoy</strong>
+        <div style="margin-top:10px;">${listaG || `<p class="muted">Sin gastos hoy.</p>`}</div>
+      </div>
+    `;
+  } else {
+    const mesesSet = new Set([hoyIso().slice(0, 7)]);
+    db.ventas.forEach(v => mesesSet.add(v.fechaIso.slice(0, 7)));
+    db.gastos.forEach(g => mesesSet.add(g.fechaIso.slice(0, 7)));
+    const meses = Array.from(mesesSet).sort().reverse();
+    if (!meses.includes(mesConsulta)) mesConsulta = meses[0];
+
+    const vMes = db.ventas.filter(v => v.fechaIso.startsWith(mesConsulta));
+    const gMes = db.gastos.filter(g => g.fechaIso.startsWith(mesConsulta));
+    const totV = vMes.reduce((a, b) => a + b.total, 0);
+    const totG = gMes.reduce((a, b) => a + b.monto, 0);
+
+    const diasSet = new Set([...vMes.map(v => v.fechaIso), ...gMes.map(g => g.fechaIso)]);
+    const diasHtml = Array.from(diasSet).sort().reverse().map(f => {
+      const vd = vMes.filter(x => x.fechaIso === f).reduce((a, b) => a + b.total, 0);
+      const gd = gMes.filter(x => x.fechaIso === f).reduce((a, b) => a + b.monto, 0);
+      return `
+        <div class="item">
+          <strong>${f}</strong>
+          <span style="font-size:13px;">V: ${dinero(vd)} · G: ${dinero(gd)} · <strong>Neto: ${dinero(vd - gd)}</strong></span>
+        </div>
+      `;
+    }).join("");
+
+    contenido = `
+      <div class="card">
+        <label style="margin-top:0;">Mes a consultar</label>
+        <div class="row" style="justify-content:flex-start;flex-wrap:wrap;margin-top:6px;">
+          ${meses.map(m => `<button type="button" class="${m === mesConsulta ? "btn-primario" : "btn-suave"}" style="width:auto;margin:0;" data-mes="${m}">${m}</button>`).join("")}
+        </div>
+      </div>
+      <div class="card hero">
+        <p class="muted">RESUMEN MENSUAL (${mesConsulta})</p>
+        <div class="row" style="margin-top:8px;"><span>Total ventas hechas:</span><strong>${vMes.length} ventas</strong></div>
+        <div class="row" style="margin-top:4px;"><span>Ingresos por ventas:</span><strong>${dinero(totV)}</strong></div>
+        <div class="row" style="margin-top:4px;"><span>Total gastos/compras:</span><strong>${dinero(totG)}</strong></div>
+        <hr style="border:0;border-top:1px solid rgba(255,255,255,.25);margin:10px 0;" />
+        <div class="row"><strong>Resultado del mes:</strong><strong style="font-size:20px;">${dinero(totV - totG)}</strong></div>
+      </div>
+      <div class="card">
+        <strong>Detalle día por día (${mesConsulta})</strong>
+        <div style="margin-top:10px;">${diasHtml || `<p class="muted">Sin movimientos en este mes.</p>`}</div>
+      </div>
+    `;
+  }
+
+  return `
+    <div class="card">
+      <div class="row">
+        <div>
+          <h2>Panel Administrador</h2>
+          <p class="muted">${db.admin.nombre} ${db.admin.apellido}</p>
+        </div>
+        <button id="btnVolverVenta" class="btn-verde">Ir a Vender</button>
+      </div>
+      <div class="tabs">
+        <button id="admProd" class="${tabAdmin === "productos" ? "btn-primario" : "btn-suave"}" style="margin:0;">Productos</button>
+        <button id="admGastos" class="${tabAdmin === "gastos" ? "btn-primario" : "btn-suave"}" style="margin:0;">Gastos/Día</button>
+        <button id="admMes" class="${tabAdmin === "mes" ? "btn-primario" : "btn-suave"}" style="margin:0;">Mes</button>
+      </div>
+    </div>
+    ${contenido}
+  `;
+}
+
+function bindEvents() {
+  const nInp = document.getElementById("regNombre");
+  const aInp = document.getElementById("regApellido");
+  const pInp = document.getElementById("regPass");
+  const p2Inp = document.getElementById("regPass2");
+  const btnToggle = document.getElementById("btnToggleVer");
+
+  if (nInp) nInp.addEventListener("input", () => { nInp.value = capitalizar(nInp.value); });
+  if (aInp) aInp.addEventListener("input", () => { aInp.value = capitalizar(aInp.value); });
+
+  function actualizarReqs() {
+    if (!pInp || !p2Inp) return;
+    const v = validarPass(pInp.value);
+    const iguales = pInp.value.length > 0 && pInp.value === p2Inp.value;
+    document.getElementById("r-largo")?.classList.toggle("ok-req", v.largo);
+    document.getElementById("r-mayus")?.classList.toggle("ok-req", v.mayus && v.minus);
+    document.getElementById("r-num")?.classList.toggle("ok-req", v.num && v.simb);
+    document.getElementById("r-iguales")?.classList.toggle("ok-req", iguales);
+  }
+  pInp?.addEventListener("input", actualizarReqs);
+  p2Inp?.addEventListener("input", actualizarReqs);
+
+  btnToggle?.addEventListener("click", () => {
+    const esClave = pInp.type === "password";
+    pInp.type = esClave ? "text" : "password";
+    p2Inp.type = esClave ? "text" : "password";
+    btnToggle.textContent = esClave ? "Ocultar" : "Mostrar";
+  });
+
+  document.getElementById("btnCrearAdmin")?.addEventListener("click", async () => {
+    const nombre = capitalizar(nInp.value.trim());
+    const apellido = capitalizar(aInp.value.trim());
+    const pass = pInp.value;
+    const pass2 = p2Inp.value;
+    const v = validarPass(pass);
+    const err = document.getElementById("regError");
+
+    if (!nombre || !apellido) { err.textContent = "Ingresa nombre y apellido."; return; }
+    if (!v.largo || !v.mayus || !v.minus || !v.num || !v.simb) { err.textContent = "Completa todos los requisitos de contraseña."; return; }
+    if (pass !== pass2) { err.textContent = "Las contraseñas no coinciden."; return; }
+
+    const passHash = await sha256Hex(pass);
+    db.admin = { nombre, apellido, passHash };
+    guardarDB();
+    vista = "bienvenida";
+    render();
+  });
+
+  document.getElementById("btnIrAdminInit")?.addEventListener("click", () => {
+    vista = "admin";
+    tabAdmin = "productos";
+    render();
+  });
+
+  document.getElementById("btnIrLoginAdmin")?.addEventListener("click", () => {
+    avisoUI = "";
+    vista = "login_admin";
+    render();
+  });
+
+  document.getElementById("btnCancelarLogin")?.addEventListener("click", () => {
+    vista = "vendedor";
+    render();
+  });
+
+  document.getElementById("btnEntrarAdmin")?.addEventListener("click", async () => {
+    const clave = document.getElementById("loginPass").value;
+    const hash = await sha256Hex(clave);
+    if (hash === db.admin.passHash) {
+      vista = "admin";
+      render();
+    } else {
+      document.getElementById("loginError").textContent = "Contraseña incorrecta.";
+    }
+  });
+
+  document.getElementById("tabVenta")?.addEventListener("click", () => { tabVendedor = "venta"; avisoUI = ""; render(); });
+  document.getElementById("tabCierre")?.addEventListener("click", () => { tabVendedor = "cierre"; avisoUI = ""; render(); });
+
+  document.querySelectorAll("[data-mas]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const id = btn.getAttribute("data-mas");
+      carrito[id] = (carrito[id] || 0) + 1;
+      avisoUI = "";
+      render();
+    });
+  });
+
+  document.querySelectorAll("[data-menos]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const id = btn.getAttribute("data-menos");
+      if ((carrito[id] || 0) > 1) carrito[id] -= 1;
+      else delete carrito[id];
+      avisoUI = "";
+      render();
+    });
+  });
+
+  document.getElementById("btnLimpiarCarrito")?.addEventListener("click", () => {
+    carrito = {};
+    render();
+  });
+
+  document.getElementById("btnHacerVenta")?.addEventListener("click", () => {
+    const fechaIso = hoyIso();
+    const hora = horaActual();
+    let total = 0;
+    db.productos.forEach(p => {
+      const cant = carrito[p.id] || 0;
+      if (cant > 0) {
+        const sub = p.precio * cant;
+        total += sub;
+        db.ventas.unshift({
+          id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now() + Math.random()),
+          nombreProducto: p.nombre,
+          precioUnitario: p.precio,
+          cantidad: cant,
+          total: sub,
+          fechaIso,
+          hora
+        });
+      }
+    });
+    carrito = {};
+    guardarDB();
+    avisoUI = `Venta registrada por ${dinero(total)}`;
+    render();
+  });
+
+  document.getElementById("btnVolverVenta")?.addEventListener("click", () => {
+    vista = "vendedor";
+    render();
+  });
+
+  document.getElementById("admProd")?.addEventListener("click", () => { tabAdmin = "productos"; render(); });
+  document.getElementById("admGastos")?.addEventListener("click", () => { tabAdmin = "gastos"; render(); });
+  document.getElementById("admMes")?.addEventListener("click", () => { tabAdmin = "mes"; render(); });
+
+  document.getElementById("btnGuardarProd")?.addEventListener("click", () => {
+    const nombre = document.getElementById("prodNombre").value.trim();
+    const precio = Number(document.getElementById("prodPrecio").value);
+    const err = document.getElementById("prodError");
+    if (!nombre || !(precio > 0)) { err.textContent = "Ingresa nombre y precio mayor a 0."; return; }
+    db.productos.push({
+      id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now() + Math.random()),
+      nombre,
+      precio,
+      activo: true
+    });
+    guardarDB();
+    render();
+  });
+
+  document.querySelectorAll("[data-toggle-prod]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const id = btn.getAttribute("data-toggle-prod");
+      const p = db.productos.find(x => x.id === id);
+      if (p) { p.activo = !p.activo; guardarDB(); render(); }
+    });
+  });
+
+  document.getElementById("btnGuardarGasto")?.addEventListener("click", () => {
+    const desc = document.getElementById("gastoDesc").value.trim();
+    const monto = Number(document.getElementById("gastoMonto").value);
+    const err = document.getElementById("gastoError");
+    if (!desc || !(monto > 0)) { err.textContent = "Ingresa detalle y monto mayor a 0."; return; }
+    db.gastos.unshift({
+      id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now() + Math.random()),
+      descripcion: desc,
+      monto,
+      fechaIso: hoyIso(),
+      hora: horaActual()
+    });
+    guardarDB();
+    render();
+  });
+
+  document.querySelectorAll("[data-mes]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      mesConsulta = btn.getAttribute("data-mes");
+      render();
+    });
+  });
+}
+
+render();
+</script>
+</body>
+</html>
